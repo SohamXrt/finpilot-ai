@@ -152,13 +152,21 @@ PYTHONPATH=. pytest -q
 - This prototype never triggers refunds, transfers or other movement of funds.
 
 
-## Push this local repository to GitHub
+## Push this project to your GitHub repository
 
-The working tree is initialized as a local Git repository on branch `main`. After creating an empty private repository named `finpilot-ai` under the connected GitHub account `SohamXrt` (do not add a README or license in the GitHub form), run from this project directory:
+This download includes the initialized local Git repository on branch `main`. The connected GitHub integration can read `SohamXrt/finpilot-ai`, but its write requests are currently rejected with HTTP 403. Push from your own computer using your GitHub login:
 
 ```bash
+# From the extracted finpilot-ai directory
 git remote add origin https://github.com/SohamXrt/finpilot-ai.git
 git push -u origin main
 ```
 
-The current connected GitHub toolset can edit and commit files in existing repositories but does not expose repository creation. The remote repository has therefore not been created or pushed by this session.
+If `origin` already exists, update it instead:
+
+```bash
+git remote set-url origin https://github.com/SohamXrt/finpilot-ai.git
+git push -u origin main
+```
+
+If Git asks for authentication, use GitHub CLI (`gh auth login`) or your normal Git Credential Manager browser flow. GitHub account passwords are not accepted as HTTPS Git passwords. Do not paste access tokens or secrets into chat.
