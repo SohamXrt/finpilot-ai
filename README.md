@@ -1,41 +1,87 @@
 # FinPilot AI
 
-**Autonomous AI Finance Controller** — a hackathon MVP for payment reconciliation, cash-flow intelligence, transaction anomaly monitoring and an evidence-based financial copilot.
+**Autonomous Financial Reconciliation & Settlement Intelligence Agent** — a Razorpay AI Buildathon Track 04 prototype that closes one finance-operations loop across payments, orders, settlements and bank credits.
 
-> Demo mode uses synthetic transactions. It does not represent a real business, Razorpay account or bank balance.
+FinPilot is designed to do more than display financial charts. It matches independent records, measures how well the matcher performed on a labelled synthetic benchmark, refuses ambiguous matches, explains exceptions with evidence, records human review and exports a financial close report.
 
-## What's implemented
+> Demo mode uses synthetic data. It is not a live Razorpay account, actual merchant ledger, or bank balance.
 
-- Responsive SaaS dashboard with revenue, payment-health and insight views.
-- FastAPI backend with SQLAlchemy persistence.
-- 90-day synthetic demo dataset with deliberate reconciliation edge cases.
-- Payment/order/settlement/refund reconciliation with explicit explanations.
-- Transparent cash-flow net-movement estimate based on recorded settlements minus recorded expenses.
-- Hybrid anomaly detection using explicit financial rules plus Isolation Forest when there are at least 30 captured transactions; alerts remain investigation signals, not fraud verdicts.
-- Natural-language finance copilot with evidence-based local fallback; optional OpenAI-compatible model for explanation.
-- Financial summary CSV export and transaction CSV import template.
-- Razorpay test/live credential status, server-side payment sync and HMAC-SHA256 webhook verification.
-- Webhook idempotency and basic API tests.
+## What is implemented
+
+- Responsive React + TypeScript dashboard.
+- FastAPI backend and SQLAlchemy persistence.
+- Deterministic 500-payment benchmark with separate hidden ground-truth labels.
+- Four-source reconciliation: payments, orders, settlement report and bank statement credits.
+- Exact UTR matching; unique exact amount/date fallback only where neither source has a UTR.
+- Duplicate payment, duplicate bank reference, missing source and amount discrepancy detection.
+- Batch match rate, labelled measured accuracy, matched precision, false-match count and measured throughput.
+- Explicit exception queue; ambiguous rows are never auto-selected.
+- Evidence-based investigation endpoint with optional LLM explanation and deterministic fallback.
+- Human review decisions and persisted review history.
+- Downloadable reconciliation close CSV.
+- CSV imports for payments, orders, settlements and bank statement credits.
+- Cash-flow net-movement estimate, transaction anomaly signals and a finance copilot.
+- Razorpay payment collection sync and verified/idempotent webhooks.
 
 ## Architecture
 
 ```text
-React + TypeScript + Tailwind + Recharts
-              |
-              | HTTP / JSON
-              v
-       FastAPI application
-        |     |       |
-        |     |       +---- Optional LLM provider
-        |     +------------ Razorpay Payments API / Webhooks
-        |
-        +------------------ SQLAlchemy
-                              |
-                         PostgreSQL
-                         (SQLite local default)
+Payments CSV / Razorpay API ─┐
+Orders CSV ──────────────────┤
+Settlement CSV ──────────────┼──> FastAPI normalisation + SQLAlchemy
+Bank statement CSV ─────────┘              |
+                                           v
+                                  Deterministic matcher
+                                           |
+                         ┌─────────────────┴─────────────────┐
+                         v                                   v
+                 Verified matches                    Exception queue
+                         |                                   |
+                         |                         Evidence-based investigator
+                         |                         (LLM optional; abstains)
+                         └─────────────────┬─────────────────┘
+                                           v
+                                Human review + audit history
+                                           |
+                                           v
+                                  Measured close report
 ```
 
-## Run locally (without Docker)
+See [`docs/architecture.md`](docs/architecture.md) for the matching policy, benchmark mix, metric formulas, evidence model and API details. Concrete failure modes and fixes are documented in [`docs/engineering-notes.md`](docs/engineering-notes.md).
+
+## Benchmark and evaluation
+
+The demo generator creates **500 payment cases** across the following known outcomes:
+
+| Expected outcome | Cases |
+|---|---:|
+| Fully matched | 390 |
+| Payment/order amount mismatch | 20 |
+| Missing order | 15 |
+| Settlement pending | 15 |
+| Bank credit missing | 15 |
+| Bank amount mismatch | 15 |
+| Ambiguous bank reference | 10 |
+| Duplicate payment reference | 10 |
+| Failed/authorised (excluded) | 10 |
+| **Total** | **500** |
+
+The batch runner processes payment, order, settlement and bank-credit source rows. It compares output classifications with hidden labels only after the matcher has made its decision. Source provenance is tracked independently for each ledger; if any source is imported or Razorpay-connected, the batch is marked mixed and benchmark accuracy/precision are withheld. A settlement with a UTR can only match a bank credit with the same UTR; amount/date fallback is used only when neither side has a UTR.
+
+**Observed result for the deterministic seed in the current build:** 1,925 source rows processed (500 payments, 480 orders, 475 settlements and 470 bank credits); 390 of 490 captured payments auto-matched (**79.59% match rate**); 500/500 payment labels classified correctly (**100% measured accuracy**); 100% precision among accepted matches; zero false matches; 165 exceptions including unconsumed bank credits; 10 non-captured payment attempts excluded. Processing time and throughput are measured on every run and vary by machine, so use the live batch report for the pitch rather than treating a previous runtime as a guarantee.
+
+Metric definitions:
+
+- **Match rate:** auto-matched captured payments / eligible captured payments.
+- **Measured accuracy:** correct labels / all labelled cases.
+- **Matched precision:** correct auto-matches / all labelled auto-matches.
+- **False matches:** auto-matches whose expected label is an exception.
+- **Throughput:** all source records processed / elapsed time.
+- **Exceptions:** payment exceptions plus bank credits that remain without a unique settlement match.
+
+For a live/imported batch without labels, accuracy and precision are returned as `null` and shown as “Not measurable”. In a mixed batch that contains imported or Razorpay records, FinPilot disables benchmark accuracy/precision altogether so external source rows cannot be misrepresented as a controlled benchmark.
+
+## Run locally
 
 Requirements: Python 3.11+ and Node.js 20+.
 
@@ -46,14 +92,14 @@ cd backend
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\\Scripts\\activate
 pip install -r requirements.txt
-cp ../.env.example .env          # edit values only when needed
+cp ../.env.example .env          # edit only when needed
 uvicorn app.main:app --reload --port 8000
 ```
 
-The backend creates its local SQLite database and loads demo data automatically on first startup when `DEMO_MODE=true`.
+The backend creates its tables and seeds a 500-case synthetic benchmark on first startup when `DEMO_MODE=true`. When upgrading the earlier small synthetic seed, FinPilot refreshes only demo-sourced rows; imported and Razorpay-sourced records are preserved.
 
-API health: <http://localhost:8000/health>  
-Interactive API docs: <http://localhost:8000/docs>
+- Health: <http://localhost:8000/health>
+- API docs: <http://localhost:8000/docs>
 
 ### 2. Frontend
 
@@ -67,31 +113,75 @@ npm run dev
 
 Open <http://localhost:5173>.
 
-The frontend expects the API at `http://localhost:8000` by default. Set `VITE_API_BASE_URL` before building if your API uses another address.
+The React app uses `http://localhost:8000` by default. Set `VITE_API_BASE_URL` for another API host.
 
-## Run with Docker Compose
+### 3. Run tests
+
+```bash
+cd backend
+PYTHONPATH=. pytest -q
+```
+
+### 4. Docker Compose
 
 ```bash
 cp .env.example .env
 docker compose up --build
 ```
 
-Open <http://localhost:8080>. API docs are at <http://localhost:8000/docs>.
+Open <http://localhost:8080>. Replace sample passwords/secrets before using a shared environment.
 
-The Compose setup uses PostgreSQL. It creates a local development database with a sample-only password; replace it before any shared or deployed environment.
+## Five-minute demo flow
 
-## Razorpay test-mode integration
+1. Open **Reconciliation** and show the four independent data sources.
+2. Run **Run batch close** against the 500-case synthetic benchmark.
+3. Explain the match rate, labelled accuracy, matched precision, false matches and throughput.
+4. Filter/show unresolved examples: amount mismatch, missing bank credit, duplicate payment reference and ambiguous UTR.
+5. Click **Investigate** on an exception and show the evidence-based diagnosis/abstention.
+6. Mark an exception reviewed; show the recorded review state.
+7. Download the CSV close report.
 
-1. Generate Razorpay **Test Mode** API credentials in the Razorpay dashboard.
-2. Add `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` to `backend/.env` for local backend runs, or to the root `.env` for Docker Compose.
+Use the values generated by the current run in the pitch. Do not put illustrative figures in the presentation as if they were measured results.
+
+## Import formats
+
+All monetary fields use integer paise. ₹1,250.00 is `125000`.
+
+- **Payments:** `payment_id, amount_paise, status`; optional `order_id, customer, currency, method, created_at`.
+- **Orders:** `order_id, amount_paise`; optional `currency, created_at`. Template: `/api/reconciliation/templates/orders.csv`.
+- **Settlements:** `settlement_id, payment_id, amount_paise`; optional `fee_paise, status, settled_at, utr`. Template: `/api/reconciliation/templates/settlements.csv`.
+- **Bank statement credits:** `bank_transaction_id, amount_paise`; optional `utr, reference, description, transaction_date`. Template: `/api/reconciliation/templates/bank-statement.csv`.
+
+Use the **Import source ledgers** panel on the Reconciliation page. Bank statement import expects credit rows; debit/expense ingestion is separate from settlement matching.
+
+## Key API endpoints
+
+| Area | Endpoint | Purpose |
+|---|---|---|
+| Reconciliation | `POST /api/reconciliation/run` | Run and persist a full batch |
+| Reconciliation | `GET /api/reconciliation/batches/latest` | Latest batch and evidence |
+| Reconciliation | `GET /api/reconciliation/batches/{id}/report.csv` | Export close report |
+| Investigation | `POST /api/reconciliation/items/{payment_id}/investigate` | Explain an exception |
+| Review | `POST /api/reconciliation/batches/{id}/items/{payment_id}/review` | Record human review |
+| Payments import | `POST /api/imports/transactions.csv` | Import payment rows |
+| Orders import | `POST /api/imports/orders.csv` | Import orders |
+| Settlements import | `POST /api/imports/settlements.csv` | Import settlement report |
+| Bank import | `POST /api/imports/bank-statement.csv` | Import bank credits |
+| Razorpay | `POST /api/integrations/razorpay/sync` | Sync payment collection |
+| Webhooks | `POST /api/webhooks/razorpay` | Verify and process supported webhooks |
+
+## Razorpay Test Mode
+
+1. Create Test Mode API credentials in the Razorpay dashboard.
+2. Set `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `backend/.env`.
 3. Restart the backend and open **Integrations → Razorpay → Sync payments**.
-4. Configure a webhook endpoint pointing to `/api/webhooks/razorpay` and set `RAZORPAY_WEBHOOK_SECRET` to the webhook secret configured for that endpoint.
+4. Set `RAZORPAY_WEBHOOK_SECRET` to the secret configured on the webhook endpoint, then expose `/api/webhooks/razorpay` through a secure tunnel for testing.
 
-The payment sync imports the available payments collection. This MVP does not yet sync orders, refunds, settlement or bank-statement records from Razorpay; those sources require separate API permissions/endpoints and dedicated adapters. FinPilot does not fabricate missing records. Never use live keys for the hackathon demo. Keep all secrets on the server.
+This prototype syncs the available payment collection. Orders, settlements, refunds and bank statements can be imported through their CSV adapters; dedicated live Razorpay adapters for those sources are not yet implemented. Never use live keys for the hackathon demo. Keep secrets on the backend.
 
-## Optional AI provider
+## Optional AI investigation
 
-The local copilot works without an AI key and uses deterministic backend calculations. To enable LLM-assisted explanations, configure:
+The local investigator works without an LLM key and returns deterministic evidence plus a recommended human-review step. To enable an OpenAI-compatible explanation provider:
 
 ```env
 AI_API_KEY=your_provider_key
@@ -99,74 +189,16 @@ AI_BASE_URL=https://api.openai.com/v1
 AI_MODEL=gpt-4o-mini
 ```
 
-The AI layer receives a bounded financial context assembled by the backend. Financial totals and forecasts are calculated by Python, not by the language model. If the provider is unavailable, the local copilot fallback remains available.
+The model sees only bounded exception evidence. It may explain the evidence or abstain; it does not compute financial totals, decide matches, authorise refunds/transfers, or post journal entries.
 
-## CSV import format
+## Security and prototype limitations
 
-Use **Transactions → CSV template**. Required columns: `payment_id`, `amount_paise`, `status`. Optional columns: `order_id`, `customer`, `currency`, `method`, `created_at`.
-
-Money must be stored as integer paise. For example, ₹1,250.00 is `125000`.
-
-## API endpoints
-
-| Area | Endpoint | Purpose |
-|---|---|---|
-| Health | `GET /health` | Service health |
-| Dashboard | `GET /api/dashboard/summary` | Financial metrics |
-| Dashboard | `GET /api/dashboard/analytics` | Monthly revenue and payment states |
-| Transactions | `GET /api/transactions` | Search/filter payment records |
-| Reconciliation | `POST /api/reconciliation/run` | Run reconciliation |
-| Reconciliation | `GET /api/reconciliation/results` | Detailed matching outcomes |
-| Cash flow | `GET /api/cashflow/forecast?days=30` | Net-movement estimate |
-| Risk | `GET /api/anomalies` | Detected anomaly signals |
-| Insights | `GET /api/insights` | Prioritised business insights |
-| Copilot | `POST /api/ai/chat` | Ask a financial question |
-| Reports | `GET /api/reports/summary.csv` | Download summary |
-| Imports | `POST /api/imports/transactions.csv` | Import transactions CSV |
-| Razorpay | `POST /api/integrations/razorpay/sync` | Sync available payment records |
-| Webhooks | `POST /api/webhooks/razorpay` | Verify and receive Razorpay webhooks |
-| Demo | `POST /api/demo/reset` | Reset synthetic sample data |
-
-## Tests
-
-```bash
-cd backend
-PYTHONPATH=. pytest -q
-```
-
-## Current prototype limitations
-
-- This is a hackathon MVP, not a certified accounting system or production-ready multi-tenant SaaS.
-- Authentication, granular roles, secrets encryption, full audit workflow, and business-level tenant isolation need to be added before real customer use.
-- Cash-flow projection is a transparent baseline using a 30-day average; it is not a trained forecasting model and does not know the opening bank balance.
-- Anomaly detection uses rules and an unsupervised Isolation Forest baseline; it is not trained on labelled fraud outcomes and must not be used as an automated fraud decision.
-- Razorpay payment collection sync is implemented. Order, refund, settlement and bank-statement synchronisation adapters are not included in this MVP.
-- The PDF reporting export and scheduled reports are planned; the current downloadable report is CSV.
-
-## Security notes
-
-- Never commit `.env` files, API keys, webhook secrets or personal customer data.
-- Do not expose Razorpay secrets in browser code.
-- Verify webhook signatures against the exact raw request body before parsing or acting on the payload.
-- Treat anomaly flags as prompts for review, not as proof of fraud.
-- This prototype never triggers refunds, transfers or other movement of funds.
-
-
-## Push this project to your GitHub repository
-
-This download includes the initialized local Git repository on branch `main`. The connected GitHub integration can read `SohamXrt/finpilot-ai`, but its write requests are currently rejected with HTTP 403. Push from your own computer using your GitHub login:
-
-```bash
-# From the extracted finpilot-ai directory
-git remote add origin https://github.com/SohamXrt/finpilot-ai.git
-git push -u origin main
-```
-
-If `origin` already exists, update it instead:
-
-```bash
-git remote set-url origin https://github.com/SohamXrt/finpilot-ai.git
-git push -u origin main
-```
-
-If Git asks for authentication, use GitHub CLI (`gh auth login`) or your normal Git Credential Manager browser flow. GitHub account passwords are not accepted as HTTPS Git passwords. Do not paste access tokens or secrets into chat.
+- This is a hackathon prototype, not a production accounting system.
+- Authentication, production-grade tenant isolation, role-based access, encrypted integration-secret storage, and deployment hardening remain future work.
+- Match decisions are deterministic and evidence-based. Amount/date fallback is restricted to unique exact-amount rows where neither side has a UTR.
+- Benchmark accuracy/precision apply only to known synthetic labels. Never claim them for real merchant data without independently labelled ground truth.
+- Cash-flow forecasting is a transparent 30-day net-movement baseline, not a bank-balance forecast; it excludes opening cash and unknown flows.
+- Anomaly signals are not proof of fraud.
+- Razorpay payment sync is implemented; full live order, refund, settlement and bank statement adapters are not yet implemented.
+- FinPilot is read-only for money movement. It never initiates refunds, transfers or debits.
+- Do not commit `.env`, API keys, webhook secrets or customer information.

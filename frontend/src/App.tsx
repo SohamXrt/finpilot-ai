@@ -47,6 +47,8 @@ function App() {
   const [analytics, setAnalytics] = useState<AnyRow | null>(null)
   const [transactions, setTransactions] = useState<AnyRow[]>([])
   const [reconciliation, setReconciliation] = useState<AnyRow[]>([])
+  const [batchReport, setBatchReport] = useState<AnyRow | null>(null)
+  const [investigation, setInvestigation] = useState<AnyRow | null>(null)
   const [forecast, setForecast] = useState<AnyRow | null>(null)
   const [anomalies, setAnomalies] = useState<AnyRow[]>([])
   const [insights, setInsights] = useState<AnyRow[]>([])
@@ -61,13 +63,13 @@ function App() {
   const loadData = useCallback(async () => {
     setLoading(true); setError('')
     try {
-      const [s, a, t, r, f, an, ins, rz] = await Promise.all([
+      const [s, a, t, r, f, an, ins, rz, b] = await Promise.all([
         api('/api/dashboard/summary'), api('/api/dashboard/analytics'), api('/api/transactions?limit=100'),
         api('/api/reconciliation/results'), api('/api/cashflow/forecast?days=30'), api('/api/anomalies'),
-        api('/api/insights'), api('/api/integrations/razorpay/status'),
+        api('/api/insights'), api('/api/integrations/razorpay/status'), api('/api/reconciliation/batches/latest'),
       ])
       setSummary(s); setAnalytics(a); setTransactions(t.items); setReconciliation(r.items); setForecast(f)
-      setAnomalies(an.items); setInsights(ins.items); setRazorpay(rz)
+      setAnomalies(an.items); setInsights(ins.items); setRazorpay(rz); setBatchReport(b)
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not load data. Is the backend running?') }
     finally { setLoading(false) }
   }, [])
@@ -89,6 +91,25 @@ function App() {
       setMessages(prev => [...prev, { role: 'assistant', text: result.answer, refs: result.references }])
     } catch (e) { setMessages(prev => [...prev, { role: 'assistant', text: e instanceof Error ? e.message : 'The assistant could not respond.' }]) }
     finally { setChatBusy(false) }
+  }
+  const investigatePayment = async (paymentId: string) => {
+    setBusy(`Investigating ${paymentId}`); setError(''); setInvestigation(null)
+    try { setInvestigation(await api(`/api/reconciliation/items/${encodeURIComponent(paymentId)}/investigate`, { method: 'POST' })) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Investigation failed') }
+    finally { setBusy('') }
+  }
+  const uploadReconciliationSource = async (kind: string, file?: File) => {
+    if (!file) return
+    setBusy(`Importing ${kind}`); setError('')
+    try { const data = new FormData(); data.append('file', file); await api(`/api/imports/${kind}.csv`, { method: 'POST', body: data }); await loadData() }
+    catch (e) { setError(e instanceof Error ? e.message : `Could not import ${kind}`) }
+    finally { setBusy('') }
+  }
+  const reviewPayment = async (paymentId: string, decision: string, batchId: string) => {
+    setBusy(`Saving review ${paymentId}`); setError('')
+    try { await api(`/api/reconciliation/batches/${batchId}/items/${encodeURIComponent(paymentId)}/review`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, note: 'Reviewed in FinPilot dashboard.' }) }); await loadData() }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not save review') }
+    finally { setBusy('') }
   }
   const uploadCsv = async (file?: File) => {
     if (!file) return
@@ -114,7 +135,7 @@ function App() {
         {loading ? <div className="loading-state"><Loader2 className="spin" size={26}/><span>Loading your financial workspace…</span></div> : <>
           {page === 'Overview' && <Overview summary={summary} analytics={analytics} insights={insights} anomalies={anomalies} onNavigate={setPage} onReset={() => runAction('Resetting demo', '/api/demo/reset') } busy={busy}/>}
           {page === 'Transactions' && <Transactions rows={filteredTransactions} searchTerm={searchTerm} onSearch={setSearchTerm} onUpload={uploadCsv} busy={busy}/>}
-          {page === 'Reconciliation' && <Reconciliation rows={reconciliation} onRun={() => runAction('Running reconciliation', '/api/reconciliation/run')} busy={busy}/>}
+          {page === 'Reconciliation' && <Reconciliation rows={batchReport?.items?.length ? batchReport.items : reconciliation} batch={batchReport?.batch} investigation={investigation} onInvestigate={investigatePayment} onReview={reviewPayment} onUploadSource={uploadReconciliationSource} onRun={() => { setInvestigation(null); return runAction('Running reconciliation', '/api/reconciliation/run') }} busy={busy}/>}
           {page === 'Cash flow' && <CashFlow forecast={forecast} />}
           {page === 'Risk monitor' && <RiskMonitor rows={anomalies}/>}
           {page === 'AI copilot' && <Copilot messages={messages} input={chatInput} setInput={setChatInput} busy={chatBusy} onSend={sendChat}/>}
@@ -164,12 +185,36 @@ function Transactions({ rows, searchTerm, onSearch, onUpload, busy }: any) {
   </>
 }
 
-function Reconciliation({ rows, onRun, busy }: any) {
+function Reconciliation({ rows, batch, investigation, onInvestigate, onReview, onUploadSource, onRun, busy }: any) {
   const needsReview = rows.filter((r: AnyRow) => !['matched', 'not_captured'].includes(r.status))
-  return <><PageHeading eyebrow="CONTROL CENTRE" title="Reconciliation" subtitle="Match captured payments to orders and recorded settlements. Investigate every unexplained difference." right={<Button onClick={onRun} disabled={!!busy}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy || 'Run reconciliation'}</Button>}/>
-    <div className="recon-stats"><div><span>Records checked</span><strong>{rows.length}</strong></div><div><span>Matched</span><strong className="green-text">{rows.filter((r: AnyRow) => r.status === 'matched').length}</strong></div><div><span>Needs review</span><strong className="amber-text">{needsReview.length}</strong></div></div>
-    <Panel title="Reconciliation queue" subtitle="The explanation is calculated from the payment, order, refund, fee and settlement records available to FinPilot."><div className="table-scroll"><table><thead><tr><th>Payment</th><th>Payment amount</th><th>Order amount</th><th>Settlement</th><th>Difference</th><th>Status</th></tr></thead><tbody>{rows.slice(0, 100).map((r: AnyRow) => <tr key={r.payment_id}><td><strong className="mono">{r.payment_id}</strong><span className="sub-cell">{r.customer}</span><span className="sub-cell">{r.explanation}</span></td><td>{exactMoney(r.amount)}</td><td>{r.order_amount == null ? '—' : exactMoney(r.order_amount)}</td><td>{r.settlement_amount == null ? '—' : exactMoney(r.settlement_amount)}</td><td className={r.difference ? 'amber-text amount-cell' : 'green-text'}>{exactMoney(r.difference)}</td><td><StatusPill status={r.status}/></td></tr>)}</tbody></table></div></Panel>
-    <div className="footnote"><AlertTriangle size={14}/> A missing settlement record is labelled pending; it is not treated as proof that money is missing. Fees are deducted only when a recorded fee exists.</div>
+  const tableRows = [...rows].sort((a: AnyRow, b: AnyRow) => Number(['matched', 'not_captured'].includes(a.status)) - Number(['matched', 'not_captured'].includes(b.status)))
+  const accuracyLabel = batch?.measured_accuracy_pct == null ? 'Not measurable' : `${batch.measured_accuracy_pct}%`
+  const precisionLabel = batch?.matched_precision_pct == null ? 'Not measurable' : `${batch.matched_precision_pct}%`
+  return <>
+    <PageHeading eyebrow="AUTONOMOUS FINANCE OPERATIONS" title="Reconciliation close" subtitle="Run a multi-source close across payments, orders, settlements and bank credits. FinPilot matches only when the available evidence is sufficient." right={<><Button secondary onClick={() => batch?.id && window.open(`${API}/api/reconciliation/batches/${batch.id}/report.csv`, '_blank')} disabled={!batch?.id}><Download size={15}/> Close report</Button><Button onClick={onRun} disabled={!!busy}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy || 'Run batch close'}</Button></>}/>
+    <div className="data-notice"><div className="notice-icon"><ShieldAlert size={15}/></div><span><strong>{batch?.evaluation_mode?.startsWith('ground_truth') ? 'Ground-truth evaluation mode.' : 'Evidence-first mode.'}</strong> The matcher is deterministic. Benchmark accuracy is measured only when hidden labels are available; imported/live records do not receive invented accuracy scores.</span></div>
+    <Panel title="Import source ledgers" subtitle="Upload the independent files that form a finance close. FinPilot keeps source records separate and reconciles them using references, amounts and dates.">
+      <div className="recon-import-grid">
+        <div><strong>Orders ledger</strong><span>order_id · amount_paise</span><label className="button button-secondary upload-button"><Download size={14}/> Import orders<input type="file" accept=".csv" onChange={e => onUploadSource('orders', e.target.files?.[0])}/></label><a href={`${API}/api/reconciliation/templates/orders.csv`}>Download template</a></div>
+        <div><strong>Settlement report</strong><span>settlement_id · payment_id · amount_paise</span><label className="button button-secondary upload-button"><Download size={14}/> Import settlements<input type="file" accept=".csv" onChange={e => onUploadSource('settlements', e.target.files?.[0])}/></label><a href={`${API}/api/reconciliation/templates/settlements.csv`}>Download template</a></div>
+        <div><strong>Bank statement credits</strong><span>bank_transaction_id · amount_paise · UTR</span><label className="button button-secondary upload-button"><Download size={14}/> Import bank CSV<input type="file" accept=".csv" onChange={e => onUploadSource('bank-statement', e.target.files?.[0])}/></label><a href={`${API}/api/reconciliation/templates/bank-statement.csv`}>Download template</a></div>
+      </div>
+    </Panel>
+    {batch ? <>
+      <div className="recon-batch-header"><div><strong>Latest batch · {batch.dataset_source === 'demo' ? 'Synthetic benchmark' : batch.dataset_source}</strong><span>{new Date(batch.created_at).toLocaleString('en-IN')} · {batch.evaluation_mode.replaceAll('_', ' ')}</span></div><span className="panel-chip">{batch.records_processed.toLocaleString('en-IN')} source records processed</span></div>
+      <div className="metrics-grid recon-metrics">
+        <MetricCard label="Eligible payments" value={batch.eligible_records} note={`${batch.excluded_count} non-captured excluded`} icon={FileSpreadsheet} tone="blue"/>
+        <MetricCard label="Match rate" value={`${batch.match_rate_pct}%`} note={`${batch.matched_count} auto-matched`} icon={CheckCircle2} tone="green"/>
+        <MetricCard label="Measured accuracy" value={accuracyLabel} note={`${batch.ground_truth_count} labelled records`} icon={Gauge} tone="blue"/>
+        <MetricCard label="Matched precision" value={precisionLabel} note={`${batch.false_matches} false matches`} icon={ShieldAlert} tone="amber"/>
+      </div>
+      <div className="recon-throughput"><span><strong>{batch.throughput_records_per_sec.toLocaleString('en-IN')}</strong> records/sec</span><span><strong>{batch.processing_ms.toFixed(2)} ms</strong> processing time</span><span><strong>{batch.exception_count}</strong> exceptions raised</span></div>
+    </> : <div className="empty-state recon-empty"><FileSpreadsheet size={22}/><strong>No reconciliation batch has been run yet.</strong><span>Run the batch close to calculate match rate, measured accuracy, throughput and unresolved exceptions.</span></div>}
+    {investigation && <Panel title={`Investigation · ${investigation.payment_id}`} subtitle={`${investigation.mode} · ${investigation.decision}`}><div className="investigation-body"><strong>{investigation.finding}</strong><p>{investigation.ai_explanation || investigation.recommended_next_step}</p><pre>{JSON.stringify(investigation.evidence, null, 2)}</pre></div></Panel>}
+    <Panel title="Exception and match ledger" subtitle={`${needsReview.length} unresolved row(s). Every decision includes a method, confidence and explanation; uncertain records are never force-matched.`}>
+      <div className="table-scroll"><table><thead><tr><th>Payment / source</th><th>Payment</th><th>Order</th><th>Settlement</th><th>Bank credit</th><th>Decision</th><th>Review</th><th>Action</th></tr></thead><tbody>{tableRows.slice(0, 250).map((r: AnyRow, i: number) => <tr key={r.payment_id || r.bank_transaction_id || i}><td><strong className="mono">{r.payment_id || r.bank_transaction_id}</strong><span className="sub-cell">{r.customer}</span><span className="sub-cell">{r.explanation}</span></td><td>{r.amount == null ? '—' : exactMoney(r.amount)}</td><td>{r.order_amount == null ? '—' : exactMoney(r.order_amount)}</td><td>{r.settlement_amount == null ? '—' : exactMoney(r.settlement_amount)}</td><td>{r.bank_amount == null ? '—' : exactMoney(r.bank_amount)}</td><td><StatusPill status={r.status}/><span className="sub-cell">{r.match_method} · {Math.round((r.confidence || 0) * 100)}%</span></td><td><StatusPill status={r.review_status || 'pending'}/></td><td>{r.payment_id && r.status !== 'not_captured' ? <div className="recon-actions"><button className="text-action" onClick={() => onInvestigate(r.payment_id)} disabled={!!busy}>Investigate</button>{r.review_status === 'pending' && <button className="text-action" onClick={() => batch?.id && onReview(r.payment_id, r.status === 'matched' ? 'approved_match' : 'confirmed_exception', batch.id)} disabled={!batch?.id || !!busy}>Mark reviewed</button>}</div> : '—'}</td></tr>)}</tbody></table>{!rows.length && <div className="empty-state">Run a batch to populate the ledger.</div>}</div>
+    </Panel>
+    <div className="footnote"><AlertTriangle size={14}/> Match rate is matched eligible payments divided by captured eligible payments. Accuracy and precision are reported only for seeded records with known ground truth; a live/imported batch reports these as not measurable.</div>
   </>
 }
 
@@ -208,7 +253,7 @@ function Reports({ summary, onReset, busy }: any) {
 
 function Integrations({ razorpay, busy, onSync, onRefresh }: any) {
   return <><PageHeading eyebrow="DATA CONNECTIONS" title="Integrations" subtitle="Connect payment data securely. API secrets stay on the backend and are never sent to the browser." right={<Button secondary onClick={onRefresh}><RefreshCw size={15}/> Refresh status</Button>}/>
-    <div className="integration-card"><div className="integration-brand"><div className="razorpay-mark">r</div><div><strong>Razorpay</strong><span>Payment gateway · API connection</span></div><StatusPill status={razorpay?.configured ? 'connected' : 'not_connected'}/></div><p className="integration-description">Import payment records from your Razorpay account using server-side API credentials. Start with Test Mode keys. This MVP syncs payment records; settlement, refund and bank-statement adapters require separate endpoint work or a future import module.</p><div className="integration-detail-grid"><div><span>Connection mode</span><strong>{razorpay?.mode || 'Checking…'}</strong></div><div><span>Available capabilities</span><strong>{(razorpay?.capabilities || []).join(' · ')}</strong></div></div><div className="integration-callout"><AlertTriangle size={16}/><span>Never paste your Razorpay Secret Key into the frontend. Add it to <code>backend/.env</code> on the server.</span></div><div className="integration-actions"><Button onClick={onSync} disabled={!razorpay?.configured || !!busy}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy || 'Sync payments'}</Button><a className="text-action" href="https://razorpay.com/docs/api/" target="_blank" rel="noreferrer">Razorpay API docs <ArrowUpRight size={13}/></a></div></div>
+    <div className="integration-card"><div className="integration-brand"><div className="razorpay-mark">r</div><div><strong>Razorpay</strong><span>Payment gateway · API connection</span></div><StatusPill status={razorpay?.configured ? 'connected' : 'not_connected'}/></div><p className="integration-description">Import payment records from Razorpay using server-side API credentials. Start with Test Mode keys. This integration syncs the payment collection; orders, settlements and bank-statement credits can be imported through the CSV adapters in Reconciliation. Full direct API sync for those sources is future work.</p><div className="integration-detail-grid"><div><span>Connection mode</span><strong>{razorpay?.mode || 'Checking…'}</strong></div><div><span>Available capabilities</span><strong>{(razorpay?.capabilities || []).join(' · ')}</strong></div></div><div className="integration-callout"><AlertTriangle size={16}/><span>Never paste your Razorpay Secret Key into the frontend. Add it to <code>backend/.env</code> on the server.</span></div><div className="integration-actions"><Button onClick={onSync} disabled={!razorpay?.configured || !!busy}><RefreshCw size={15} className={busy ? 'spin' : ''}/> {busy || 'Sync payments'}</Button><a className="text-action" href="https://razorpay.com/docs/api/" target="_blank" rel="noreferrer">Razorpay API docs <ArrowUpRight size={13}/></a></div></div>
     <Panel title="CSV import" subtitle="You can import payment data without connecting an API. Open Transactions and upload a CSV using the provided template."><div className="csv-workflow"><div><div className="workflow-number">01</div><strong>Download template</strong><span>Use the required payment_id, amount_paise and status columns.</span></div><ArrowUpRight size={16}/><div><div className="workflow-number">02</div><strong>Prepare records</strong><span>Keep all monetary amounts in integer paise.</span></div><ArrowUpRight size={16}/><div><div className="workflow-number">03</div><strong>Import and review</strong><span>Imported records are labelled separately from live data.</span></div></div></Panel>
   </>
 }

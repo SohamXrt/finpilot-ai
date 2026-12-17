@@ -6,3 +6,28 @@
 @media(max-width:1150px){.page-content{padding:27px 25px 16px}.topbar{padding:0 25px}.metrics-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.overview-grid{grid-template-columns:minmax(0,1.4fr) minmax(230px,1fr)}.lower-grid{grid-template-columns:1fr}.copilot-layout{grid-template-columns:minmax(0,1fr) 230px}}
 @media(max-width:780px){.sidebar{transform:translateX(-100%);transition:transform .22s ease}.sidebar.sidebar-open{transform:translateX(0)}.mobile-close{display:grid;place-items:center;margin-left:auto;border:0;background:none;color:#c6cfdd}.mobile-overlay{display:block;position:fixed;inset:0;background:#0f1a2c80;border:0;z-index:25}.main-area{margin-left:0;width:100%}.topbar{height:58px;padding:0 17px}.mobile-menu{display:grid;place-items:center;border:0;background:none;color:#67758a;margin-right:7px}.topbar-left{display:flex;align-items:center}.topbar-actions{gap:9px}.live-badge{font-size:0;padding:7px}.live-badge span{height:7px;width:7px}.page-content{padding:22px 16px 14px}.page-heading{align-items:flex-start;flex-direction:column;gap:15px;margin-bottom:19px}.page-heading h1{font-size:24px}.heading-actions{width:100%;flex-wrap:wrap}.overview-grid{grid-template-columns:1fr}.lower-grid{grid-template-columns:1fr}.metrics-grid{gap:9px}.metric-card{padding:12px}.metric-value{font-size:21px}.metric-top{font-size:9px}.health-panel{min-height:260px}.copilot-layout{grid-template-columns:1fr}.copilot-side{display:grid;grid-template-columns:1fr 1fr}.copilot-main{min-height:570px}.chat-messages{max-height:410px}.report-summary{grid-template-columns:repeat(2,1fr)}.footer{gap:8px;flex-wrap:wrap}.breadcrumb{font-size:10px}}
 @media(max-width:480px){.metrics-grid,.three-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.metric-value{font-size:18px}.metric-note{font-size:8px}.metric-icon{height:26px;width:26px}.copilot-side{grid-template-columns:1fr}.data-notice{align-items:flex-start}.data-notice button{font-size:0}.data-notice button svg{width:16px;height:16px}.csv-workflow{grid-template-columns:1fr;gap:10px}.csv-workflow>svg{transform:rotate(90deg)}.integration-detail-grid{grid-template-columns:1fr}.report-row{flex-wrap:wrap}.report-file-copy{min-width:150px}.footer span:nth-child(2){display:none}.recon-stats{gap:7px}.recon-stats>div{padding:10px}.recon-stats strong{font-size:18px}}
+
+/* Reconciliation batch close additions */
+.recon-batch-header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:2px 0 12px;padding:12px 14px;background:#fff;border:1px solid #e8edf3;border-radius:10px}
+.recon-batch-header strong,.recon-batch-header span{display:block}
+.recon-batch-header strong{font-size:11px;color:#304057;text-transform:capitalize}
+.recon-batch-header>div>span{font-size:8px;color:#909bab;margin-top:4px}
+.recon-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}
+.recon-throughput{display:flex;align-items:center;gap:22px;flex-wrap:wrap;margin:-3px 0 15px;padding:10px 13px;background:#f9fafc;border:1px solid #edf0f5;border-radius:8px;color:#78869a;font-size:9px}
+.recon-throughput strong{font-family:Manrope,sans-serif;color:#30415a;font-size:12px;margin-right:4px}
+.recon-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:28px;color:#8390a2}
+.recon-empty strong{font-size:12px;color:#45546a}
+.recon-empty span{font-size:9px;text-align:center;max-width:440px;line-height:1.6}
+.recon-actions{display:flex;flex-direction:column;align-items:flex-start;gap:5px}
+.investigation-body{font-size:10px;color:#536176;line-height:1.65}
+.investigation-body>strong{display:block;color:#35455c}
+.investigation-body pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f9fc;border:1px solid #edf0f5;padding:12px;border-radius:8px;font-size:9px;color:#5e6d83}
+@media(max-width:1150px){.recon-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:780px){.recon-batch-header{align-items:flex-start;flex-direction:column}.recon-throughput{gap:10px}}
+
+.recon-import-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.recon-import-grid>div{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:12px;background:#fafbfd;border:1px solid #edf0f5;border-radius:8px;min-width:0}
+.recon-import-grid strong{font-size:10px;color:#35445b}
+.recon-import-grid span{font-size:8px;color:#8b97a7;min-height:22px}
+.recon-import-grid a{font-size:8px;color:#4a6fcf;font-weight:700}
+@media(max-width:780px){.recon-import-grid{grid-template-columns:1fr}}

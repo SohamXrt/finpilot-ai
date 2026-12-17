@@ -16,19 +16,23 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .database import Base, engine, get_db
+from .database import Base, engine, get_db, ensure_compat_schema
 from .finance import build_insights, cashflow_forecast, dashboard_summary, detect_anomalies, reconciliation_results, rupees
-from .models import Expense, Order, Payment, Refund, Settlement, WebhookEvent
+from .models import (BankTransaction, BenchmarkTruth, Expense, Order, Payment, Refund, ReconciliationBatch, ReconciliationItem, ReconciliationReview, Settlement, WebhookEvent)
 from .seed import seed_demo
+from .reconciliation import batch_csv, batch_items, batch_to_dict, run_reconciliation_batch
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_compat_schema()
     if settings.demo_mode:
         from .database import SessionLocal
         db = SessionLocal()
         try:
             seed_demo(db)
+            if db.query(Payment).count() and not db.query(ReconciliationBatch).count():
+                run_reconciliation_batch(db, persist=True)
         finally:
             db.close()
     yield
@@ -87,8 +91,113 @@ def get_reconciliation(db: Session = Depends(get_db)) -> dict:
 
 @app.post("/api/reconciliation/run")
 def run_reconciliation(db: Session = Depends(get_db)) -> dict:
-    results = reconciliation_results(db)
-    return {"status": "completed", "checked": len(results), "matched": sum(1 for x in results if x["status"] == "matched"), "needs_review": sum(1 for x in results if x["status"] not in ("matched", "not_captured")), "items": results}
+    """Run a complete multi-source batch and persist its evidence and metrics."""
+    result = run_reconciliation_batch(db, persist=True)
+    return {"status": "completed", **result}
+
+
+@app.get("/api/reconciliation/batches/latest")
+def get_latest_reconciliation_batch(db: Session = Depends(get_db)) -> dict:
+    batch = db.query(ReconciliationBatch).order_by(ReconciliationBatch.created_at.desc()).first()
+    if not batch:
+        return {"batch": None, "items": []}
+    return {"batch": batch_to_dict(batch), "items": batch_items(db, batch.id)}
+
+
+@app.get("/api/reconciliation/batches/{batch_id}")
+def get_reconciliation_batch(batch_id: str, db: Session = Depends(get_db)) -> dict:
+    batch = db.get(ReconciliationBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Reconciliation batch not found.")
+    return {"batch": batch_to_dict(batch), "items": batch_items(db, batch.id)}
+
+
+@app.get("/api/reconciliation/batches/{batch_id}/report.csv")
+def download_reconciliation_batch(batch_id: str, db: Session = Depends(get_db)) -> StreamingResponse:
+    batch = db.get(ReconciliationBatch, batch_id)
+    if not batch:
+        raise HTTPException(status_code=404, detail="Reconciliation batch not found.")
+    content = batch_csv(batch, batch_items(db, batch.id))
+    return StreamingResponse(iter([content]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=finpilot-close-{batch_id[:8]}.csv"})
+
+
+@app.post("/api/reconciliation/batches/{batch_id}/items/{payment_id}/review")
+def review_reconciliation_item(batch_id: str, payment_id: str, payload: dict[str, Any], db: Session = Depends(get_db)) -> dict:
+    decision = str(payload.get("decision", "")).strip()
+    note = str(payload.get("note", "")).strip()
+    if decision not in {"confirmed_exception", "approved_match"}:
+        raise HTTPException(status_code=422, detail="Decision must be confirmed_exception or approved_match.")
+    item = db.query(ReconciliationItem).filter(
+        ReconciliationItem.batch_id == batch_id,
+        ReconciliationItem.payment_id == payment_id,
+    ).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Payment item not found in this batch.")
+    if decision == "approved_match" and item.status != "matched":
+        raise HTTPException(status_code=409, detail="An exception cannot be approved as a match. Investigate or confirm the exception instead.")
+    if decision == "confirmed_exception" and item.status == "matched":
+        raise HTTPException(status_code=409, detail="This item is already matched by the deterministic rules. Use approved_match to acknowledge it.")
+    item.review_status = decision
+    item.review_note = note[:1000] or None
+    item.reviewed_at = datetime.now(timezone.utc)
+    db.add(ReconciliationReview(batch_id=batch_id, payment_id=payment_id, decision=decision, note=note[:1000] or None))
+    db.commit()
+    return {"status": "review_saved", "payment_id": payment_id, "decision": decision, "reviewed_at": item.reviewed_at.isoformat()}
+
+
+@app.post("/api/reconciliation/items/{payment_id}/investigate")
+async def investigate_reconciliation_item(payment_id: str, db: Session = Depends(get_db)) -> dict:
+    payment = db.get(Payment, payment_id)
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found.")
+    latest = db.query(ReconciliationBatch).order_by(ReconciliationBatch.created_at.desc()).first()
+    item = None
+    if latest:
+        item = db.query(ReconciliationItem).filter(ReconciliationItem.batch_id == latest.id, ReconciliationItem.payment_id == payment_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Run a reconciliation batch before investigating this payment.")
+    evidence = json.loads(item.evidence_json or "{}")
+    investigation = {
+        "payment_id": payment.id,
+        "status": item.status,
+        "finding": item.explanation,
+        "evidence": {
+            "payment_amount_inr": rupees(payment.amount_paise),
+            "order_id": payment.order_id,
+            "recorded_order_amount_inr": evidence.get("order_amount"),
+            "settlement_amount_inr": evidence.get("settlement_amount"),
+            "bank_amount_inr": evidence.get("bank_amount"),
+            "bank_transaction_id": item.bank_transaction_id,
+            "match_method": item.match_method,
+            "confidence": item.confidence,
+        },
+        "recommended_next_step": "Review the source records and supporting bank reference. Do not post an adjustment until a human reviewer verifies the discrepancy.",
+        "mode": "evidence-based local investigation",
+        "decision": "human_review_required" if item.status != "matched" else "matched_by_deterministic_rules",
+    }
+    if settings.ai_api_key and item.status != "matched":
+        try:
+            prompt = (
+                "You are FinPilot's finance exception investigator. Use only the supplied evidence. "
+                "Do not invent missing transaction data, do arithmetic, assert fraud, or recommend moving money. "
+                "Explain the likely category, what evidence exists, what is missing, and one safe human-review step. "
+                "If evidence is insufficient, explicitly abstain.\n\n" + json.dumps(investigation["evidence"], default=str)
+            )
+            async with httpx.AsyncClient(timeout=20) as client:
+                response = await client.post(
+                    f"{settings.ai_base_url.rstrip('/')}/chat/completions",
+                    headers={"Authorization": f"Bearer {settings.ai_api_key}"},
+                    json={"model": settings.ai_model, "temperature": 0.1, "messages": [
+                        {"role": "system", "content": "You are a cautious finance operations investigator. Never fabricate evidence or authorize financial actions."},
+                        {"role": "user", "content": prompt},
+                    ]},
+                )
+                response.raise_for_status()
+                investigation["ai_explanation"] = response.json()["choices"][0]["message"]["content"]
+                investigation["mode"] = f"LLM-assisted investigation ({settings.ai_model})"
+        except Exception:
+            investigation["mode"] = "evidence-based local investigation (AI provider unavailable; fallback used)"
+    return investigation
 
 
 @app.get("/api/cashflow/forecast")
@@ -169,7 +278,8 @@ def download_summary_csv(db: Session = Depends(get_db)) -> StreamingResponse:
 @app.post("/api/demo/reset")
 def reset_demo(db: Session = Depends(get_db)) -> dict:
     result = seed_demo(db, reset=True)
-    return {"message": "Demo dataset reset successfully.", **result}
+    batch = run_reconciliation_batch(db, persist=True) if db.query(Payment).count() else None
+    return {"message": "Synthetic demo records reset successfully. Imported and Razorpay-sourced records were preserved.", **result, "latest_batch": batch["batch"] if batch else None}
 
 
 @app.get("/api/integrations/razorpay/status")
@@ -247,6 +357,122 @@ async def import_transactions_csv(file: UploadFile = File(...), db: Session = De
             continue
     db.commit()
     return {"imported_or_updated": imported}
+
+
+async def _csv_rows(file: UploadFile, required: set[str]) -> list[dict[str, str]]:
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Upload a CSV file.")
+    raw = await file.read()
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV files must be 10 MB or smaller.")
+    try:
+        content = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="CSV must use UTF-8 encoding.") from exc
+    reader = csv.DictReader(io.StringIO(content))
+    if not required.issubset(set(reader.fieldnames or [])):
+        raise HTTPException(status_code=400, detail=f"CSV must include: {', '.join(sorted(required))}.")
+    return list(reader)
+
+
+def _parse_csv_date(value: str | None) -> datetime:
+    if not value:
+        return datetime.now(timezone.utc)
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+@app.post("/api/imports/orders.csv")
+async def import_orders_csv(file: UploadFile = File(...), db: Session = Depends(get_db)) -> dict:
+    rows = await _csv_rows(file, {"order_id", "amount_paise"})
+    changed = 0
+    for row in rows:
+        try:
+            order_id = row["order_id"].strip()
+            amount = int(row["amount_paise"])
+            if not order_id or amount < 0:
+                continue
+            order = db.get(Order, order_id)
+            values = {"amount_paise": amount, "currency": row.get("currency") or "INR", "source": "imported", "created_at": _parse_csv_date(row.get("created_at"))}
+            if order:
+                for key, value in values.items():
+                    setattr(order, key, value)
+            else:
+                db.add(Order(id=order_id, **values))
+            changed += 1
+        except (ValueError, TypeError):
+            continue
+    db.commit()
+    return {"imported_or_updated": changed, "source": "imported"}
+
+
+@app.post("/api/imports/settlements.csv")
+async def import_settlements_csv(file: UploadFile = File(...), db: Session = Depends(get_db)) -> dict:
+    rows = await _csv_rows(file, {"settlement_id", "payment_id", "amount_paise"})
+    changed = 0
+    for row in rows:
+        try:
+            settlement_id = row["settlement_id"].strip()
+            payment_id = row["payment_id"].strip()
+            amount = int(row["amount_paise"])
+            fee = int(row.get("fee_paise") or 0)
+            if not settlement_id or not payment_id or amount < 0 or fee < 0:
+                continue
+            settlement = db.query(Settlement).filter(Settlement.payment_id == payment_id).first()
+            values = {"id": settlement_id, "amount_paise": amount, "fee_paise": fee, "status": (row.get("status") or "processed").strip().lower(), "settled_at": _parse_csv_date(row.get("settled_at")) if row.get("settled_at") else None, "utr": row.get("utr") or None, "source": "imported"}
+            if settlement:
+                for key, value in values.items():
+                    setattr(settlement, key, value)
+            else:
+                db.add(Settlement(payment_id=payment_id, **values))
+            changed += 1
+        except (ValueError, TypeError):
+            continue
+    db.commit()
+    return {"imported_or_updated": changed, "source": "imported"}
+
+
+@app.post("/api/imports/bank-statement.csv")
+async def import_bank_statement_csv(file: UploadFile = File(...), db: Session = Depends(get_db)) -> dict:
+    rows = await _csv_rows(file, {"bank_transaction_id", "amount_paise"})
+    changed = 0
+    for row in rows:
+        try:
+            bank_id = row["bank_transaction_id"].strip()
+            amount = int(row["amount_paise"])
+            # Only bank credits are reconciliation candidates in this MVP.
+            if not bank_id or amount < 0:
+                continue
+            bank_row = db.get(BankTransaction, bank_id)
+            values = {"amount_paise": amount, "currency": row.get("currency") or "INR", "utr": row.get("utr") or None, "reference": row.get("reference") or None, "description": row.get("description") or "Imported bank statement credit", "transaction_date": _parse_csv_date(row.get("transaction_date")), "source": "imported"}
+            if bank_row:
+                for key, value in values.items():
+                    setattr(bank_row, key, value)
+            else:
+                db.add(BankTransaction(id=bank_id, **values))
+            changed += 1
+        except (ValueError, TypeError):
+            continue
+    db.commit()
+    return {"imported_or_updated": changed, "source": "imported", "note": "Import credit rows. Debits/expenses are not considered bank settlement matches."}
+
+
+@app.get("/api/reconciliation/templates/orders.csv")
+def orders_csv_template() -> StreamingResponse:
+    content = "order_id,amount_paise,currency,created_at\norder_001,125000,INR,2026-12-01T10:00:00+00:00\n"
+    return StreamingResponse(iter([content]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=finpilot-orders-template.csv"})
+
+
+@app.get("/api/reconciliation/templates/settlements.csv")
+def settlements_csv_template() -> StreamingResponse:
+    content = "settlement_id,payment_id,amount_paise,fee_paise,status,settled_at,utr\nset_001,pay_001,122500,2500,processed,2026-12-02T10:00:00+00:00,UTR001\n"
+    return StreamingResponse(iter([content]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=finpilot-settlements-template.csv"})
+
+
+@app.get("/api/reconciliation/templates/bank-statement.csv")
+def bank_csv_template() -> StreamingResponse:
+    content = "bank_transaction_id,amount_paise,utr,reference,description,transaction_date\nbank_001,122500,UTR001,set_001,RAZORPAY SETTLEMENT,2026-12-02T10:00:00+00:00\n"
+    return StreamingResponse(iter([content]), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=finpilot-bank-statement-template.csv"})
 
 
 @app.post("/api/webhooks/razorpay")
